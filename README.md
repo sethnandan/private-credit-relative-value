@@ -9,7 +9,7 @@ Team project for Prof. Michael Robbins' L3 13.1 private credit course at Columbi
 The course provided the screening model (score weights, gates and action thresholds are pre-specified and we never changed them). Our work was everything that makes it run on real deals:
 
 1. **Data layer.** Scripts that turn raw Bloomberg terminal exports (LSRC/DLEN deal screens, DES, FIW comparables, YAS pricing screenshots) plus FRED ICE BofA OAS curves into a validated, machine-readable package per sector.
-2. **Estimation rules.** Borrower fundamentals in private credit are mostly unobservable. We wrote a documented, reproducible rule for every estimated field (rating bucket, leverage, revenue, sponsor quality and so on), and every estimated value carries an `estimated_overlay` source tag so it is never passed off as observed. See [`docs/Estimation_Rule_Specification.docx`](docs/Estimation_Rule_Specification.docx).
+2. **Estimation rules.** Borrower fundamentals in private credit are mostly unobservable. We wrote a documented, reproducible rule for every estimated field (rating bucket, leverage, revenue, sponsor quality and so on), and every estimated value carries an `estimated_overlay` source tag so it is never passed off as observed. See [`docs/Estimation_Rule_Specification.docx`](docs/Estimation_Rule_Specification.docx). Liquidity is a 0 to 100 composite of percentile ranks: 50% traded volume, 30% log issue size and 20% proximity to par ([`docs/liquidity_score_definition.docx`](docs/liquidity_score_definition.docx)).
 3. **Field dictionaries and validation.** Each package ships with a 10-column field dictionary and a manifest, and a seven-check validator (files present, columns present, deal IDs reconcile, numeric fields parse, missing values flagged with a documented reason, and more) must pass before the model runs.
 4. **Observed market marks.** Transcribed YAS prices, yields, discount margins and spread floors replace coupon-based proxies.
 
@@ -40,7 +40,7 @@ pipeline/
   make_data_ready.py              field dictionaries, source labels, package manifests
   validate_live_package.py        the seven-check package validator
 results/<sector>/        spread ladder, risk-adjusted frontier, score decomposition, score-and-gate figures, decision memo
-docs/                    estimation rule specification and per-sector data sourcing memos
+docs/                    estimation rule specification, liquidity score definition, per-sector data sourcing memos
 ```
 
 ## Data
