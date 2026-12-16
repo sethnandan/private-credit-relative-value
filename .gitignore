@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.DS_Store
+Thumbs.db
+
+# Bloomberg / FIW / Preqin source data and data packages derived from it (licensed, not redistributable)
+bloomberg_data/
+transcriptions/
+live_student*/
+data/
+*.xlsx
+*.xlsm
+*.csv
+*.zip
+*.jpg

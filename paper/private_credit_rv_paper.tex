@@ -1,0 +1,510 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath}
+\usepackage{float}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{caption}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+\usepackage{xcolor}
+
+\captionsetup{font=small, labelfont=bf}
+\setlength{\parskip}{4pt}
+
+\newcommand{\code}[1]{\texttt{\small #1}}
+
+\title{\textbf{Systematic Deal Relative Value in Private Credit:\\
+\large A Reproducible Screening Pipeline Across Three Sectors}\\[6pt]
+\normalsize L3 13.1 Co-Anchor Project --- Prepared for Prof.\ Michael Robbins}
+\author{Nandan (ns4003) \and Ben Qualls (baq2106) \and Chenhao Liu (cl4748)\\
+\small Columbia University}
+\date{August 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent We build a systematic relative-value (RV) screening pipeline for
+private credit deals sourced from Bloomberg terminal data. The pipeline
+converts raw terminal data into a validated, machine-readable
+data package per sector; estimates unobservable borrower fundamentals through a
+set of documented, reproducible estimation rules; and scores each deal against
+liquid leveraged-loan comparables and high-yield index benchmarks. We apply the
+model to 36 first-lien deals across three sectors --- Technology \& Software
+(10 deals), Health Care (11), and Transportation \& Logistics (15) --- and
+obtain economically sensible rankings: the model advances wide-margin deals with
+genuine spread pickup over rated comparables, and passes on deals that are
+priced rich relative to peers even when their headline spreads look attractive.
+Integrating observed market marks proved decisive: they revealed one
+apparently top-ranked deal trading at 36 cents on the
+dollar, and the pipeline's own rating rule reclassified it to CCC and reversed
+its recommendation from first-ranked advance to pass.
+Every estimated field is labeled with an \code{estimated\_overlay} source tag,
+every package ships with a ten-column field dictionary and manifest, and a
+seven-check validation suite proves each package is complete, internally
+consistent, and isolated from stale predecessor files. We document known data
+limitations --- most notably thin comparables coverage in the
+Transportation \& Logistics sector --- and the concrete improvement path for
+each.
+\end{abstract}
+
+\section{Introduction}
+
+Private credit deals do not trade, so there is no market price to tell an
+analyst whether a proposed unitranche at SOFR${}+{}$600 is generous or merely
+adequate. The natural benchmark is the liquid leveraged-loan market: if rated
+single-B term loans in the same sector trade at a 350\,bps margin, a 600\,bps
+private deal offers 250\,bps of pickup --- compensation for illiquidity,
+concentration, and weaker information. The question this project answers is
+whether that comparison can be made \emph{systematically}: from raw terminal
+data to a ranked deal list, with every input either observed and sourced or
+estimated by a written rule, and with the whole path reproducible by a third
+party from a fresh folder.
+
+The project deliverable is therefore not only a model but a \emph{data
+discipline}. Early feedback on our pipeline identified the classic failure
+modes of student data work: blank columns silently defaulted, a sector join
+that fell back to self-referential anchors, source data held in forms no
+program could read, and no way to tell which of several files on disk the
+model actually used. The work described here addresses each of those failures directly and
+was validated live across three sector packages.
+
+\section{Data and Pipeline Architecture}
+
+\subsection{Sources and universes}
+
+All deal-level data originate from Bloomberg terminal sessions
+(LSRC\,\textless GO\textgreater\ deal search, DLEN deal descriptions, YAS
+pricing screens, and FIW fixed-income worksheets for comparables). Benchmark
+curves are ICE BofA US High Yield index option-adjusted spreads by rating
+bucket, retrieved from FRED (BB: \code{BAMLH0A1HYBB}; B: \code{BAMLH0A2HYB};
+CCC: \code{BAMLH0A3HYC}).
+
+Each sector is packaged as an independent, self-contained folder (a ``live
+student package'') containing four canonical tables --- \code{deal\_terms},
+\code{issuer\_fundamentals}, \code{liquid\_comparables},
+\code{benchmark\_curves} --- plus a field dictionary, a JSON manifest of
+relative paths, a package manifest, and a validation report. The three
+universes are summarized in Table~\ref{tab:universes}.
+
+\begin{table}[H]
+\centering\small
+\caption{Sector universes and comparable sets.}
+\label{tab:universes}
+\begin{tabular}{lccl}
+\toprule
+Sector & Deals & As-of & Comparables kept (bucket: $n$, median margin) \\
+\midrule
+Technology \& Software & 10 & 2026-06-18 & 192\; (B: 140, 350\,bps; BB: 37, 175; CCC: 15, 500) \\
+Health Care & 11 & 2026-07-21 & 112\; (B: 78, 375\,bps; BB: 18, 187.5; CCC: 10, 462.5) \\
+Transportation \& Logistics & 15 & 2026-07-30 & 14\; (BB: 7, 200\,bps; B: 6, 250; BBB: 1) + CCC index anchor \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Deal universes are restricted to first-lien term loans: revolvers are dropped
+(different instrument economics), second-lien tranches are dropped (different
+seniority than the comparable set), and where a borrower has multiple eligible
+tranches the largest is kept.
+
+\subsection{Fixing the silent joins}
+
+Two data-engineering defects were identified and corrected early.
+First, the deal files labeled sectors differently from the comparables files
+(e.g.\ ``Software \& Services'' vs.\ ``Technology''), so the sector join
+silently failed and the model fell back to anchoring deals against
+\emph{their own} sector average --- self-anchoring that made every deal look
+fairly priced. We harmonized both sides to canonical sector labels
+(``Technology \& Software'', ``Health Care'', ``Transportation \&
+Logistics''), retaining the raw vendor label in a \code{sector\_raw} column
+for audit. Second, several observed pricing terms --- contractual spread
+floors, market marks, and amortization schedules --- were available only from
+terminal pricing screens rather than the bulk exports. These were brought into
+the machine-readable path as structured tables, each row carrying a reference
+to its source, so that no model input rests on data a program cannot read.
+This step recovered, among other things, one non-bullet amortization schedule
+the summary exports missed and --- most consequentially --- the observed
+market marks that reversed the T\&L rankings (Section~\ref{sec:tl}).
+
+\subsection{Comparables construction}
+
+Comparables are drawn from FIW exports of rated, liquid term loans in each
+sector. Rows are bucketed to coarse rating categories using Moody's ratings
+with an S\&P fallback, restricted to first-lien instruments to match the deal
+universe, and filtered by an outlier rule (R-OUT-1: exclude yield
+${}>30\%$ or price ${}<70$) that removes distressed observations which would
+otherwise distort bucket medians. Excluded rows are written to a companion
+file with a per-row exclusion reason rather than silently dropped. In the
+Health Care sector the comparables file was rebuilt when a superior export
+became available: the original export offered only a rounded yield proxy for
+spread, while the later export carried the
+\emph{observed} contractual margin, payment rank, and
+covenant-lite flags, allowing us to retire a derivation rule entirely
+(Section~\ref{sec:limitations} discusses the analogous, unresolved case in
+Transportation \& Logistics).
+
+\section{Estimated Overlays for Unobservable Fundamentals}
+\label{sec:overlays}
+
+Private borrowers do not publish financials, and our terminal exports do not
+carry issuer fundamentals. Rather than leave the model's fundamental inputs
+blank --- or invent numbers without accountability --- we estimate them with
+\emph{written rules}, each with an identifier, stated inputs, and stated
+calibration. Every estimated value carries the source label
+\code{estimated\_overlay} at the row level, so no reader can mistake an
+estimate for an observation. The principal rules:
+
+\begin{description}[leftmargin=1.6em, itemsep=1pt, font=\normalfont\scshape\small]
+\item[r-rating-1] Rating bucket from pricing when no agency rating exists: a
+first-lien unitranche at margin ${}\le 250$\,bps and price ${}\ge 99$ maps to
+BB; 400--650\,bps with price ${}\ge 96$ to B; ${}\ge 700$\,bps or price
+${}\le 90$ to CCC. (Where an agency rating exists, it is coarsened instead and
+labeled \code{agency\_sp\_coarsened}.)
+\item[r-lev-1 / -hc / -tl] Leverage inferred from the margin band, with
+sector-specific calibrations; reduced 0.2$\times$ when price ${}\ge 99.5$
+(the market's judgment of low risk).
+\item[r-ebitda-1] EBITDA backed out as tranche size divided by inferred
+leverage (the T\&L variant uses aggregate amount outstanding).
+\item[r-rev-1] Revenue from EBITDA using sector margin norms: 30\% (software),
+20\% (health care), 15\% (transportation \& logistics).
+\item[r-cov-1] Interest coverage approximated as $1/(\text{leverage} \times
+\text{coupon})$.
+\item[r-spon-1 / -2] Sponsor quality score from named-tier lists where the
+sponsor is identified (0.80/0.70/0.50), or from a sponsor-led flag alone
+(0.65/0.50).
+\item[r-doc-1] Documentation score: base 70, ${}+5$ for cash-pay structure,
+${}+5$ for sponsor-led.
+\item[r-head-1] Covenant headroom: base 20\%, ${}-5$ when leverage
+${}\ge 5.5\times$.
+\item[r-liq-1] Deal liquidity score $0.10 + 0.30 \times
+\operatorname{pct\_rank}(\text{tranche size})$ on a 0--1 scale (comparables
+use a documented 0--100 scale; the two scales are deliberate and recorded in
+the field dictionary).
+\item[r-fcf-1] Free-cash-flow margin as sector EBITDA margin less interest as
+a share of revenue less a sector capex norm.
+\end{description}
+
+These rules are deliberately simple, and their calibrations are defensible on
+three grounds. First, the mappings follow standard leveraged-finance pricing
+conventions: margin bands are the market's own summary of leverage and risk
+(arrangers price wider as leverage rises), so inverting the band to a leverage
+estimate uses the single most informative observed variable; sector EBITDA
+margin norms (30\%/20\%/15\%) reflect the well-known profitability ordering of
+software, health-care services, and asset-heavy logistics. Second, the
+defaults are \emph{action-neutral at the gates by construction}: the
+documentation base of 70 sits exactly at the gate minimum and the headroom
+base of 20\% above the 15\% gate, so no deal can fail a gate purely because a
+value was estimated --- gates bind only when observed pricing implies high
+leverage. Third, the overlays are honest, reproducible placeholders rather
+than claims of precision: any reviewer can recompute every estimated cell from
+the rule text, every estimated value is labeled \code{estimated\_overlay}, and
+any rule can be upgraded (e.g.\ to public-parent financials) without touching
+the model. Because the score weights concentrate on observed pricing
+(Section~\ref{sec:model}), the overlays shade scores rather than drive
+decisions; the one place an overlay rule changes an action --- the
+market-price branch of the rating rule --- is driven by an observed input.
+
+\section{The Screening Model}
+\label{sec:model}
+
+The model (\code{l3\_13\_1\_private\_credit\_rv\_ideas.py}) joins deal terms
+to issuer fundamentals on (\code{as\_of\_date}, \code{issuer\_id}), to the
+comparable median margin on (\code{sector}, \code{rating\_bucket}), and to the
+benchmark curve on \code{benchmark\_id}. From these it derives a fair spread
+for each deal and a composite score:
+%
+\begin{equation}
+\text{rv\_score} = 0.45\,g + 0.25\,p + 0.10\,c + 0.10\,s
+ - 0.10\,\ell_{EL} - 0.10\,\ell_{LIQ},
+\label{eq:score}
+\end{equation}
+%
+where $g$ is the relative-value gap (market spread minus model fair spread),
+$p$ the spread pickup over the comparable median, $c$ a covenant uplift, $s$ a
+sponsor uplift, $\ell_{EL}$ an expected-loss drag increasing in inferred
+leverage, and $\ell_{LIQ}$ a liquidity drag. Two hard gates must also pass for
+a deal to advance: documentation score ${}\ge 70$ and covenant headroom
+${}\ge 15\%$. Deals map to actions by threshold: \textbf{advance} when
+$\text{rv\_score} \ge 20$ and gates pass, \textbf{watch} when
+$8 \le \text{rv\_score} < 20$, otherwise \textbf{pass}.
+
+\subsection{Provenance of the scoring specification, and sensitivity}
+
+The composite score of Eq.~\eqref{eq:score}, its weights, both gates, and the
+action thresholds (advance ${}\ge 20$, watch ${}\ge 8$, documentation
+${}\ge 70$, headroom ${}\ge 15\%$) are \emph{pre-specified in the
+course-provided chapter model and its configuration}; we did not tune any of
+them, and our contribution is confined to the data layer and the estimation
+overlays of Section~\ref{sec:overlays}. We therefore treat the specification
+as fixed and ask two questions a user of the screen should ask: does the
+weighting make economic sense, and do the conclusions depend on the
+thresholds?
+
+The weighting is economically sensible. Seventy percent of the score
+($0.45\,g + 0.25\,p$) rewards \emph{relative} pricing --- a wide absolute
+margin earns nothing unless it is wide compared with what liquid markets pay
+for equivalent rated risk --- which is the correct emphasis in a pipeline
+whose fundamental inputs are coarse overlays: the observed prices carry the
+signal, and the overlay-driven terms ($c$, $s$, $\ell_{EL}$, $\ell_{LIQ}$)
+each enter at only a 0.10 weight, shading ranks rather than setting them.
+
+The conclusions are insensitive to the thresholds. Across all 36 deals, only
+five score between 5 and 35 --- the region where the advance/watch cutoffs
+could matter (Kenan 29.6, ATSG 23.7, Modern Aviation 13.1, Atlas Air 12.7,
+Allison 6.2); every other deal sits far above 40 or below zero. Halving the
+advance threshold to 10 promotes only the two watch names; raising it to 30
+demotes only Kenan and ATSG; no choice of advance threshold anywhere in
+$[10, 40]$ changes any advance into a pass or vice versa, and every headline
+result --- the sector leaders, all four passes, and the T\&L reversals ---
+is unchanged. The screen's decisions are driven by the data, not by where the
+lines were drawn.
+
+\section{Results}
+
+\subsection{Technology \& Software (10 deals, all advance)}
+
+All ten software deals clear the gates and advance
+(Table~\ref{tab:sw}), with scores from 53.8
+(Emburse, 425\,bps margin) to 150.4 (NextGen Healthcare, 600\,bps). Against a
+B-bucket comparable median of 350\,bps built from 140 liquid loans, the
+universe offers 75--250\,bps of pickup --- a genuinely wide-margin cohort
+rather than a lenient model: the same model passes deals in other sectors.
+
+\begin{table}[H]
+\centering\small
+\caption{Technology \& Software deal screen (as of 2026-06-18). Pickup is
+margin minus same-bucket comparable median (B: 350\,bps).}
+\label{tab:sw}
+\begin{tabular}{rlcrrrl}
+\toprule
+\# & Deal & Bucket & Margin & Pickup & RV score & Action \\
+\midrule
+1 & NextGen Healthcare & B & 600 & 250 & 150.4 & advance \\
+2 & Inovalon Holdings & B & 575 & 225 & 135.7 & advance \\
+3 & Aptean & B & 525 & 175 & 109.9 & advance \\
+4 & Navex Global Holdings & B & 500 & 150 & 96.8 & advance \\
+5 & KPA Parent Holdings & B & 475 & 125 & 84.8 & advance \\
+6 & Opalite Buyer & B & 475 & 125 & 84.8 & advance \\
+7 & Onward Acquireco & B & 475 & 125 & 81.5 & advance \\
+8 & Spirit RR Holdings & B & 450 & 100 & 72.9 & advance \\
+9 & Lobos Parent & B & 450 & 100 & 69.5 & advance \\
+10 & Emburse & B & 425 & 75 & 53.8 & advance \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Health Care (11 deals: 10 advance, 1 pass)}
+
+Ten deals advance (Table~\ref{tab:hc}), led by AVG Intermediate Holdings
+(142.6) and CareVet
+(132.4), each at a 600\,bps margin against a B-median of 375\,bps. The
+instructive result is \textbf{Velocity Clinical Research}, the only CCC-bucket
+deal: despite the widest margin in the sector (750\,bps) and a 287.5\,bps
+pickup over CCC comparables, it scores $-3.7$ and \emph{passes}. Its margin is
+roughly 200\,bps \emph{below} the CCC benchmark index OAS (947\,bps), so the
+model's fair-spread anchor sits far above its market spread: the deal offers
+CCC risk at a discount to what public CCC credit pays. Wide spread is not the
+same as good relative value.
+
+\begin{table}[H]
+\centering\small
+\caption{Health Care deal screen (as of 2026-07-21). Pickup is margin minus
+same-bucket comparable median (B: 375\,bps; CCC: 462.5\,bps).}
+\label{tab:hc}
+\begin{tabular}{rlcrrrl}
+\toprule
+\# & Deal & Bucket & Margin & Pickup & RV score & Action \\
+\midrule
+1 & AVG Intermediate Holdings & B & 600 & 225 & 142.6 & advance \\
+2 & CareVet & B & 600 & 225 & 132.4 & advance \\
+3 & INW Manufacturing & B & 575 & 200 & 115.0 & advance \\
+4 & Pacific Bidco & B & 575 & 200 & 115.0 & advance \\
+5 & SpecialtyCare & B & 500 & 125 & 75.6 & advance \\
+6 & Solis Mammography Buyer & B & 500 & 125 & 71.9 & advance \\
+7 & Premise Health Holding & B & 480 & 105 & 64.0 & advance \\
+8 & Odyssey HealthCare & B & 475 & 100 & 60.6 & advance \\
+9 & Bayou Intermediate II & B & 475 & 100 & 60.6 & advance \\
+10 & Commander Buyer & B & 450 & 75 & 52.8 & advance \\
+11 & Velocity Clinical Research & CCC & 750 & 287.5 & $-3.7$ & pass \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Transportation \& Logistics (15 deals: 10 advance, 2 watch, 3 pass)}
+\label{sec:tl}
+
+The T\&L screen is the study's clearest demonstration of why observed market
+data must reach the model. In the first build --- before observed market
+marks were integrated --- prices were carried at issue and STG Logistics
+ranked \emph{first} (score 190.4): its 600\,bps margin against a B-median of
+250 looked like the widest pickup in the study. The observed marks told a
+different story: STG's loan is marked by BVAL at \textbf{36.4 cents on the
+dollar} (86\% yield, discount margin ${\sim}8{,}228$\,bps), and Odyssey
+Logistics at 81.75 (26\% yield). Applying our own rating rule R-RATING-1-TL at
+the \emph{observed} price (price ${}\le 90 \Rightarrow$ CCC) reclassified both
+deals to CCC, where they anchor against observed public CCC risk (the ICE BofA
+CCC index at 947\,bps, rule R-CCC-ANCHOR-TL, since the T\&L comparable set
+contains no CCC loans). Both now \textbf{pass} with deeply negative scores
+(Table~\ref{tab:tl}): a 600\,bps contractual margin is 347\,bps \emph{less}
+than public markets pay for CCC risk. The model's former \#1 was a value trap
+that only market marks could expose --- the strongest argument in this project
+for the data discipline the pipeline enforces. STG additionally carries a
+\code{market\_distress\_flag} (the comps outlier thresholds, yield
+${}>30\%$ or price ${}<70$, applied to deals as a flag).
+
+With the distressed names correctly repriced, Imperative/Magnate Worldwide
+leads (162.9; 550\,bps margin, 300\,bps pickup, marked near par at 99.6),
+followed by PODS and Echo (101.8; both marked around 97, consistent with
+genuine wide-margin credits rather than data artifacts). Modern Aviation and
+Atlas Air land on \textbf{watch} (13.1, 12.7): sound deals whose 50\,bps
+pickup leaves too little cushion.
+
+\textbf{Allison Transmission} remains a pass at the opposite end of the
+spectrum. Its 175\,bps margin sits \emph{below} the BB comparable median of
+200\,bps: the pickup is $-25$\,bps, i.e.\ the lender is paid less than liquid
+markets pay for equivalent rated risk, with none of the liquidity. The model
+thus declines both failure modes in one sector: richly priced quality
+(Allison) and under-compensated distress (STG, Odyssey). One footnote: ATSG's
+pickup is exactly zero because its 200\,bps margin coincidentally equals the
+BB median; this is a genuine median of seven comparables, not a recurrence of
+the self-anchoring join defect, which is structurally eliminated.
+
+\begin{table}[H]
+\centering\small
+\caption{Transportation \& Logistics deal screen (as of 2026-07-30), after
+integration of observed market marks. Pickup is margin minus same-bucket
+comparable anchor (bucket median; ICE BofA CCC index OAS for CCC).}
+\label{tab:tl}
+\begin{tabular}{rlcrrrrl}
+\toprule
+\# & Deal & Bucket & Margin & Mkt px & Pickup & RV score & Action \\
+\midrule
+1 & Imperative (Magnate Worldwide) & B & 550 & 99.6 & 300 & 162.9 & advance \\
+2 & PODS & B & 450 & 97.1 & 200 & 101.8 & advance \\
+3 & Echo Global Logistics & B & 450 & 97.3 & 200 & 101.8 & advance \\
+4 & GB AIT (AIT Worldwide) & B & 425 & 100.0 & 175 & 88.1 & advance \\
+5 & Apple Bidco (Atlantic Aviation) & BB & 250 & 100.5 & 50 & 47.1 & advance \\
+6 & Boluda Towage & BB & 250 & 100.8 & 50 & 47.0 & advance \\
+7 & Brown Group (Signature Aviation) & BB & 250 & 100.5 & 50 & 46.8 & advance \\
+8 & Carriage (PS Logistics) & B & 350 & 100.8 & 100 & 46.3 & advance \\
+9 & Kenan Advantage Group & B & 325 & 100.6 & 75 & 29.6 & advance \\
+10 & Stonepeak Nile (ATSG) & BB & 200 & 100.3 & 0 & 23.7 & advance \\
+11 & Modern Aviation FBO & B & 300 & 101.3 & 50 & 13.1 & watch \\
+12 & Rand Parent (Atlas Air) & B & 300 & 100.5 & 50 & 12.7 & watch \\
+13 & Allison Transmission & BB & 175 & 100.6 & $-25$ & 6.2 & pass \\
+14 & STG Logistics & CCC & 600 & 36.4 & $-347$ & $-287.9$ & pass \\
+15 & Odyssey Logistics \& Technology & CCC & 450 & 81.8 & $-497$ & $-376.6$ & pass \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Cross-sector reading}
+
+Three regularities emerge. First, rankings are driven overwhelmingly by
+relative pricing ($g$ and $p$ jointly carry 70\% of the score), so within a
+bucket the ordering tracks margin --- by design, since fundamentals are
+estimated overlays and should not pretend to differentiate finely --- except
+where observed market marks intervene, as with STG and Odyssey, which is
+exactly the override one wants. Second, the
+model is symmetric: it declines rich pricing (Allison) and under-compensated
+wide pricing (Velocity, STG, Odyssey) with the same machinery. Third, comparables depth
+matters: the software and health-care medians rest on 140 and 78 same-bucket
+loans respectively, while the T\&L medians rest on 6--7
+(Section~\ref{sec:limitations}), which widens the uncertainty band around
+every T\&L pickup figure even though the point rankings are plausible.
+
+\section{Data Governance and Validation}
+
+\subsection{Field dictionary, source labels, and manifests}
+
+Every package carries a field dictionary in a fixed ten-column schema:
+\code{field\_name}, \code{observed\_or\_estimated}, \code{source\_file},
+\code{source\_system}, \code{source\_field\_or\_function},
+\code{as\_of\_date}, \code{transformation}, \code{estimation\_rule},
+\code{missing\_value\_rule}, \code{quality\_flag}. Observed fields cite the
+terminal function they came from; estimated fields cite the rule of
+Section~\ref{sec:overlays} that generated them. Row-level provenance
+complements the dictionary: all issuer-fundamentals rows carry
+\code{source\_label = estimated\_overlay}, and per-column source tags on deal
+terms distinguish estimated ratings from coarsened agency ratings. A JSON
+manifest pins the model to the package's own files by relative path, an
+\code{ACTIVE\_PACKAGE.md} marks each package as the live path, and the stale
+predecessor CSVs at the pipeline root are quarantined in
+\code{\_stale\_quarantined/} with a README so no run can silently read them.
+
+\subsection{The seven-check validation suite}
+
+A package-level validator (\code{validate\_live\_package.py}) runs seven
+checks per sector and writes a validation report into the package: (1) all
+required files exist; (2) all required columns exist; (3) deal IDs reconcile
+across files --- unique deals, issuer IDs matching fundamentals one-to-one,
+every benchmark and rating bucket resolvable; (4) all numeric fields parse;
+(5) every missing value is explicitly flagged with a documented reason (an
+allowlist keyed to the field dictionary --- undocumented gaps fail the check);
+(6) every estimated field is labeled \code{estimated\_overlay} and every
+estimated dictionary row carries a substantive rule; (7) the manifest resolves
+every table inside the package and the stale root files remain quarantined.
+At the time of writing, \textbf{all three sector packages pass 7/7}, and
+model runs from a freshly copied folder reproduce the deal screens
+bit-for-bit.
+
+\section{Limitations and Planned Improvements}
+\label{sec:limitations}
+
+We regard the items below as documented improvements in flight, not hidden
+defects; each is recorded in the affected package's field dictionary and
+\code{ACTIVE\_PACKAGE.md}.
+
+\paragraph{T\&L comparables coverage (principal limitation).}
+The Transportation \& Logistics comparables export was partially unusable ---
+of the instrument-level fields, only contractual margins and the rating-group
+structure could be recovered. This left 14 usable first-lien
+comparables (BB: 7; B: 6; BBB: 1); the group-level aggregates were preserved in a
+companion file for audit and 4 unrated rows were excluded with reasons. The consequence is quantified, not
+hand-waved: T\&L bucket medians rest on 6--7 observations versus 78--140 in
+the other sectors, so T\&L pickup estimates carry materially wider
+uncertainty, and the CCC bucket has no surviving loan comps at all (hence the
+documented index-anchor rule R-CCC-ANCHOR-TL). The improvement is mechanical
+--- re-export the comparables data from the terminal --- and requires no
+model change; the Health Care rebuild (which replaced a derived spread proxy
+with observed margins and \emph{improved} the comparable set to 112 loans) is
+the template for exactly this upgrade.
+
+\paragraph{Benchmark curve staleness.}
+FRED index OAS levels are as of 2026-06-19, contemporaneous with the software
+package but roughly six weeks stale relative to the T\&L as-of date --- a lag
+that now also touches the CCC index anchor used for the two reclassified T\&L
+deals. The lag is documented per sector; a curve refresh is a one-line data
+pull and would not plausibly reverse either pass (the anchor would need to
+tighten by several hundred basis points to do so).
+
+\paragraph{Estimated fundamentals.}
+All issuer fundamentals are rule-based overlays. For the two issuers with
+public parents (Inovalon, NextGen) the overlay could be replaced with filed
+financials, converting estimated rows to observed ones without touching the
+model --- the upgrade path the \code{estimated\_overlay} labeling was designed
+to make safe.
+
+\section{Conclusion}
+
+The project demonstrates that a systematic relative-value screen for private
+credit can be run live, from raw terminal data to a ranked deal list, under
+full provenance discipline: observed fields sourced, estimated fields
+rule-generated and labeled, missing values flagged with reasons, packages
+validated by machine, and stale inputs quarantined. Across 36 deals in three
+sectors the model produces defensible economics --- rewarding genuine spread
+pickup over rated liquid comparables and passing on deals priced rich relative
+to peers, whether the richness hides behind a tight BB margin (Allison
+Transmission) or a wide CCC one (Velocity Clinical Research, STG Logistics,
+Odyssey Logistics). The T\&L reversal is the project's thesis in miniature:
+the same deal that a margin-only view ranked first became an automatic pass
+the moment observed market marks entered the pipeline. The remaining
+data gaps are identified, quantified, and paired with mechanical fixes, which
+is, we would argue, the property that makes a pipeline durable: not that its
+data are perfect, but that its imperfections are visible and priced.
+
+\end{document}
