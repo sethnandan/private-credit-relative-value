@@ -18,8 +18,8 @@ The course provided the screening model (score weights, gates and action thresho
 | Sector | Deals | As of | Top ideas |
 |---|---|---|---|
 | Technology & Software | 10 | 2026-06-18 | NextGen Healthcare, Inovalon, Aptean |
-| Health Care | 11 | 2026-07-21 | see [`results/health-care`](results/health-care/decision_memo.md) |
-| Transportation & Logistics | 15 | 2026-07-30 | see [`results/transportation-logistics`](results/transportation-logistics/decision_memo.md) |
+| Health Care | 11 | 2026-07-21 | AVG Intermediate Holdings, CareVet, INW Manufacturing |
+| Transportation & Logistics | 15 | 2026-07-30 | Magnate Worldwide, PODS, Echo Global Logistics |
 
 ## Key finding
 
